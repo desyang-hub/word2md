@@ -24,7 +24,7 @@ def build_parser() -> argparse.ArgumentParser:
             "将 Word 文档转换为 Markdown：先复制为当前目录下的 tmp_ 前缀副本并批量转换 "
             "MathType 公式，再转换为 Markdown、修复 LaTeX 公式。"
             "默认保留 tmp_ 副本，加 -d/--delete 可在结束后删除。"
-            "加 -l/--latex2mathtype 可反向把文档中的 LaTeX 文本公式转为 MathType 公式。"
+            "加 -l/--latex2mathtype 可反向把文档中的 LaTeX 文本公式原地转换为 MathType 公式。"
         ),
     )
     parser.add_argument("input", type=Path, help="待转换的 Word 文档路径")
@@ -33,16 +33,13 @@ def build_parser() -> argparse.ArgumentParser:
         "--output",
         type=Path,
         metavar="FILE",
-        help=(
-            "输出路径（默认 <输入文件名>_final.md；--latex2mathtype 模式下"
-            "默认 <输入文件名>_mathtype.docx）"
-        ),
+        help="Markdown 输出路径（默认 <输入文件名>_final.md；反向模式不支持）",
     )
     parser.add_argument(
         "-l",
         "--latex2mathtype",
         action="store_true",
-        help="反向模式：把文档中的 LaTeX 文本公式（\\[...\\]、$...$）转换为 MathType 公式",
+        help="反向模式：把文档中的 LaTeX 文本公式（\\[...\\]、$...$）原地转换为 MathType 公式",
     )
     parser.add_argument(
         "--skip-mathtype",
@@ -64,30 +61,20 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _latex_to_mathtype(args: argparse.Namespace, working: Path, target: Path) -> int:
-    """LaTeX 文本公式 → MathType 公式，结果另存为 Word 文档。"""
+def _latex_to_mathtype(args: argparse.Namespace, source: Path) -> int:
+    """LaTeX 文本公式 → MathType 公式，直接原地修改源文件。"""
     if not args.quiet:
-        print(f"[1/2] 已复制到 {working}")
-        print("[2/2] LaTeX 公式转 MathType...")
+        print("[1/1] LaTeX 公式转 MathType（原地修改源文件）...")
 
     try:
-        matched, ok, fail = convert_latex_to_mathtype(working, quiet=args.quiet)
+        matched, ok, fail = convert_latex_to_mathtype(source, quiet=args.quiet)
     except Exception as exc:
         print(f"错误: LaTeX 转 MathType 失败: {exc}", file=sys.stderr)
         return 1
 
     if not args.quiet:
         print(f"  匹配 {matched} 个，成功 {ok} 个，失败 {fail} 个")
-
-    try:
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(working, target)
-    except OSError as exc:
-        print(f"错误: 写入 {target} 失败: {exc}", file=sys.stderr)
-        return 1
-
-    if not args.quiet:
-        print(f"[完成] {target}")
+        print(f"[完成] 已原地保存 {source}")
     return 0
 
 
@@ -101,9 +88,15 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     if args.latex2mathtype:
-        target = args.output or Path(source.stem + "_mathtype.docx")
-    else:
-        target = args.output or Path(source.stem + "_final.md")
+        if args.output is not None:
+            print(
+                "错误: --latex2mathtype 模式已改为原地修改源文件，不支持 -o/--output",
+                file=sys.stderr,
+            )
+            return 2
+        return _latex_to_mathtype(args, source)
+
+    target = args.output or Path(source.stem + "_final.md")
 
     # 复制为当前目录下的 tmp_ 副本再处理，避免改动原始文档
     working = Path(TMP_PREFIX + source.name)
@@ -116,9 +109,6 @@ def main(argv: list[str] | None = None) -> int:
         except OSError as exc:
             print(f"错误: 复制到 {working} 失败: {exc}", file=sys.stderr)
             return 1
-
-        if args.latex2mathtype:
-            return _latex_to_mathtype(args, working, target)
 
         if not args.quiet:
             print(f"[1/3] 已复制到 {working}")

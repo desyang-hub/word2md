@@ -9,17 +9,19 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 
-__all__ = ["convert_latex_to_mathtype", "convert_mathtype", "find_latex_matches"]
+__all__ = ["convert_latex_to_mathtype", "convert_mathtype", "build_latex_ranges"]
 
 _WORD_OLE_TYPE = 1  # wdInlineShapeEmbeddedOLEObject
 _TEX_TOGGLE_COMMAND = "MTCommand_TeXToggle"  # 等价于 MathType 的 Alt+\
+_WD_FIND_STOP = 0  # wdFindStop
 
 _DISPLAY_START = r"\["
 _DISPLAY_END = r"\]"
 _INLINE_MARK = "$"
+_LINE_BREAKS = "\r\n\x07\x0c"  # 段落标记、手动换行、单元格标记、分页符
 
 
 def _load_win32():
@@ -51,42 +53,95 @@ def _open_document(docx_path: str | Path) -> Iterator[tuple]:
         word.Quit()
 
 
-def find_latex_matches(text: str) -> list[tuple[int, int, str]]:
-    """扫描文本中的 LaTeX 公式。
+def build_latex_ranges(
+    display_starts: Sequence[tuple[int, int]],
+    display_ends: Sequence[tuple[int, int]],
+    dollar_spans: Sequence[tuple[int, int]],
+    text_between: Callable[[int, int], str],
+) -> list[tuple[int, int]]:
+    """根据 Word ``Find`` 找到的标记位置构造 LaTeX 公式区间。
 
     Args:
-        text: Word 文档正文（``doc.Content.Text``）。
+        display_starts: 每个 ``\\[`` 的 ``(Start, End)``。
+        display_ends: 每个 ``\\]`` 的 ``(Start, End)``。
+        dollar_spans: 每个 ``$`` 的 ``(Start, End)``。
+        text_between: 返回 ``(start, end)`` 之间文本的回调，用于判断行内公式是否跨行。
 
     Returns:
-        ``(起始偏移, 结束偏移, 公式原文)`` 列表，偏移相对于 ``text``。
+        按起点升序排列的 ``(start, end)`` 区间列表。
     """
-    matches: list[tuple[int, int, str]] = []
-    i = 0
-    length = len(text)
+    ranges: list[tuple[int, int]] = []
+    used_ends: set[int] = set()
 
-    while i < length:
-        # 1. 块级公式 \[...\]
-        if text.startswith(_DISPLAY_START, i):
-            end = text.find(_DISPLAY_END, i + len(_DISPLAY_START))
-            if end != -1:
-                end += len(_DISPLAY_END)
-                matches.append((i, end, text[i:end]))
-                i = end
+    # 块级公式：\\[ 与之后最近的 \\] 配对
+    for open_start, open_end in display_starts:
+        for index, (close_start, close_end) in enumerate(display_ends):
+            if index in used_ends or close_start < open_end:
                 continue
+            ranges.append((open_start, close_end))
+            used_ends.add(index)
+            break
 
-        # 2. 行内公式 $...$，不跨行
-        if text[i] == _INLINE_MARK:
-            end = text.find(_INLINE_MARK, i + 1)
-            if end != -1:
-                between = text[i + 1 : end]
-                if "\r" not in between and "\n" not in between:
-                    matches.append((i, end + 1, text[i : end + 1]))
-                    i = end + 1
-                    continue
+    # 行内公式：连续的 $ 两两配对，且中间不能跨行
+    i = 0
+    while i + 1 < len(dollar_spans):
+        start = dollar_spans[i][0]
+        end = dollar_spans[i + 1][1]
+        inner = text_between(start, end)
+        if any(ch in inner for ch in _LINE_BREAKS):
+            i += 1
+            continue
+        if _overlaps(start, end, ranges):
+            i += 1
+            continue
+        ranges.append((start, end))
+        i += 2
 
-        i += 1
+    ranges.sort()
+    return ranges
 
-    return matches
+
+def _overlaps(start: int, end: int, ranges: Sequence[tuple[int, int]]) -> bool:
+    return any(start < r_end and end > r_start for r_start, r_end in ranges)
+
+
+def _find_all(doc, needle: str) -> list[tuple[int, int]]:
+    """用 Word ``Find`` 返回某一标记的真实 Range 位置。
+
+    不能使用 ``doc.Content.Text`` 的下标作为 Range 偏移：文档中的域代码
+    （如 EndNote 引文）会占用字符位置，却不会出现在 ``Content.Text`` 中，
+    直接用文本下标会导致选区整体错位。
+    """
+    end = doc.Content.End
+    if end <= 0:
+        return []
+
+    rng = doc.Range(Start=0, End=end)
+    find = rng.Find
+    find.ClearFormatting()
+    find.Text = needle
+    find.Forward = True
+    find.Wrap = _WD_FIND_STOP
+    find.MatchWildcards = False
+    find.MatchCase = True
+
+    hits: list[tuple[int, int]] = []
+    while find.Execute():
+        hits.append((rng.Start, rng.End))
+        if rng.End >= end:
+            break
+        rng.SetRange(rng.End, end)
+    return hits
+
+
+def _locate_latex_ranges(doc) -> list[tuple[int, int]]:
+    """定位文档中所有可转换的 LaTeX 公式区间（真实 Range 位置）。"""
+    return build_latex_ranges(
+        _find_all(doc, _DISPLAY_START),
+        _find_all(doc, _DISPLAY_END),
+        _find_all(doc, _INLINE_MARK),
+        lambda start, end: doc.Range(Start=start, End=end).Text,
+    )
 
 
 def convert_latex_to_mathtype(
@@ -111,10 +166,8 @@ def convert_latex_to_mathtype(
     fail = 0
 
     with _open_document(docx_path) as (word, doc):
-        content = doc.Content
-        base = content.Start  # 通常是 0
-        matches = find_latex_matches(content.Text)
-        matched = len(matches)
+        ranges = _locate_latex_ranges(doc)
+        matched = len(ranges)
 
         pbar = (
             None
@@ -123,15 +176,25 @@ def convert_latex_to_mathtype(
         )
         try:
             # 倒序处理，避免替换后位置偏移
-            for start, end, latex in reversed(matches):
-                doc.Range(Start=base + start, End=base + end).Select()
+            for start, end in reversed(ranges):
+                rng = doc.Range(Start=start, End=end)
+                latex = rng.Text
+                rng.Select()
+                before = doc.InlineShapes.Count
                 try:
                     word.Run(_TEX_TOGGLE_COMMAND)
-                    ok += 1
                 except Exception as exc:  # 单个公式失败时继续处理其余公式
                     fail += 1
                     if pbar is not None:
                         pbar.write(f"转换失败: {latex[:60]}... 错误: {exc}")
+                else:
+                    # MathType 对非 TeX 选区会静默忽略，需检查是否真的插入了公式对象
+                    if doc.InlineShapes.Count > before:
+                        ok += 1
+                    else:
+                        fail += 1
+                        if pbar is not None:
+                            pbar.write(f"转换未生效: {latex[:60]}...")
                 finally:
                     if pbar is not None:
                         pbar.update(1)

@@ -68,7 +68,7 @@ def test_cli_deletes_tmp_copy_on_error(tmp_path, monkeypatch, capsys):
     assert not (tmp_path / "tmp_a.docx").exists()
 
 
-def test_cli_latex2mathtype_mode(tmp_path, monkeypatch):
+def test_cli_latex2mathtype_in_place(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     (tmp_path / "a.docx").write_bytes(b"docx")
 
@@ -77,29 +77,35 @@ def test_cli_latex2mathtype_mode(tmp_path, monkeypatch):
     def fake(path, *, quiet=False):
         calls["path"] = Path(path)
         Path(path).write_bytes(b"converted")
-        return 5, 4, 1
+        return 5, 5, 0
 
     monkeypatch.setattr(cli, "convert_latex_to_mathtype", fake)
 
     assert cli.main(["--latex2mathtype", "a.docx"]) == 0
 
-    assert calls["path"] == Path("tmp_a.docx")
-    assert (tmp_path / "a_mathtype.docx").read_bytes() == b"converted"
-    # 默认保留临时副本
-    assert (tmp_path / "tmp_a.docx").exists()
+    assert calls["path"] == Path("a.docx")
+    assert (tmp_path / "a.docx").read_bytes() == b"converted"
+    # 反向模式不再生成 tmp_ 副本或 _mathtype.docx 输出
+    assert not (tmp_path / "tmp_a.docx").exists()
+    assert not (tmp_path / "a_mathtype.docx").exists()
 
 
-def test_cli_latex2mathtype_custom_output(tmp_path, monkeypatch):
+def test_cli_latex2mathtype_rejects_output(tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
     (tmp_path / "a.docx").write_bytes(b"docx")
 
-    monkeypatch.setattr(
-        cli, "convert_latex_to_mathtype", lambda path, *, quiet=False: (1, 1, 0)
-    )
+    called = False
 
-    assert cli.main(["-l", "-d", "a.docx", "-o", "out/b.docx"]) == 0
-    assert (tmp_path / "out" / "b.docx").exists()
-    assert not (tmp_path / "tmp_a.docx").exists()
+    def fake(path, *, quiet=False):
+        nonlocal called
+        called = True
+        return 1, 1, 0
+
+    monkeypatch.setattr(cli, "convert_latex_to_mathtype", fake)
+
+    assert cli.main(["-l", "-o", "out/b.docx", "a.docx"]) == 2
+    assert called is False
+    assert "不支持" in capsys.readouterr().err
 
 
 def test_cli_missing_input(tmp_path, monkeypatch, capsys):

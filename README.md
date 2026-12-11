@@ -5,8 +5,8 @@
 ## 功能
 
 - 使用 Word 自动化（`pywin32`）批量把 MathType OLE 公式转换为 TeX 文本，替代原 VBA 宏；
-- 反向模式 `--latex2mathtype`：把文档中的 `\[ ... \]`、`$ ... $` LaTeX 文本公式批量转换为 MathType 公式，输出 Word 文档；
-- 先把输入文档复制为当前目录下的 `tmp_<文件名>` 副本再处理，不修改原始文档；默认保留副本，加 `-d/--delete` 时在结束后删除；
+- 反向模式 `--latex2mathtype`：把文档中的 `\[ ... \]`、`$ ... $` LaTeX 文本公式批量转换为 MathType 公式，直接原地修改源文件；
+- Markdown 转换时先把输入文档复制为当前目录下的 `tmp_<文件名>` 副本再处理，不修改原始文档；默认保留副本，加 `-d/--delete` 时在结束后删除；
 - 基于 [MarkItDown](https://github.com/microsoft/markitdown) 完成 `.docx` → Markdown 转换；
 - 公式规范化：
   - `$$$...$` → `$...$`（修复多余 `$`）；
@@ -77,8 +77,8 @@ python word2md.py 论文.docx        # 兼容原脚本的调用方式
 | 参数 | 说明 |
 | --- | --- |
 | `input` | 待转换的 Word 文档路径 |
-| `-o, --output FILE` | 输出路径，默认 `<输入文件名>_final.md`；反向模式默认 `<输入文件名>_mathtype.docx` |
-| `-l, --latex2mathtype` | 反向模式：把 LaTeX 文本公式转为 MathType 公式，输出 `.docx` |
+| `-o, --output FILE` | Markdown 输出路径，默认 `<输入文件名>_final.md`；反向模式不支持 |
+| `-l, --latex2mathtype` | 反向模式：把 LaTeX 文本公式原地转为 MathType 公式（修改源文件） |
 | `--skip-mathtype` | 跳过 MathType 公式转换 |
 | `-d, --delete` | 转换结束后删除 `tmp_` 中间文件（默认保留） |
 | `-q, --quiet` | 不输出进度信息 |
@@ -89,11 +89,10 @@ python word2md.py 论文.docx        # 兼容原脚本的调用方式
 文档中的公式还是 `\[ ... \]` 或 `$ ... $` 文本时，可反向批量转换为 MathType 公式：
 
 ```powershell
-word2md 论文.docx -l                        # 输出 论文_mathtype.docx
-word2md 论文.docx -l -o out/论文.docx       # 指定输出路径
+word2md 论文.docx -l                        # 原地修改 论文.docx
 ```
 
-流程与正向一致：复制 `tmp_论文.docx` → 扫描并转换公式 → 另存为输出文件（默认保留 `tmp_` 副本，加 `-d` 删除）。配合正向转换输出的 `\[ ... \]`，可以在 Markdown 与 Word/MathType 之间往返。
+反向模式直接处理源文件，不生成 `tmp_` 副本或 `_mathtype.docx` 输出，因此不支持 `-o/--output`。由于是原地修改，首次使用前建议自行备份原文件。配合正向转换输出的 `\[ ... \]`，可以在 Markdown 与 Word/MathType 之间往返。
 
 ### Python API
 
@@ -105,8 +104,8 @@ from word2md import (
     fix_math,
 )
 
-convert_latex_to_mathtype("tmp_论文.docx")  # 返回 (匹配, 成功, 失败) 数量，原地保存
-convert_mathtype("tmp_论文.docx")           # 返回 (成功, 失败) 数量，原地保存
+convert_latex_to_mathtype("论文.docx")      # 返回 (匹配, 成功, 失败) 数量，原地保存
+convert_mathtype("论文.docx")               # 返回 (成功, 失败) 数量，原地保存
 convert_docx("tmp_论文.docx", "论文.md")
 
 text = fix_math(r"$a\_b$")  # "$a_b$"
