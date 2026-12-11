@@ -50,3 +50,40 @@ def test_inline_range_inside_display_is_ignored():
 
 def test_plain_text_has_no_match():
     assert build_latex_ranges([], [], [], _no_breaks) == []
+
+
+from word2md.mathtype import _group_latex_ranges
+
+
+def _clear(_start: int, _end: int) -> bool:
+    return True
+
+
+def _blocked(_start: int, _end: int) -> bool:
+    return False
+
+
+def test_group_merges_close_formulas():
+    ranges = [(0, 5), (10, 15), (20, 25)]
+    assert _group_latex_ranges(ranges, _clear) == [ranges]
+
+
+def test_group_splits_when_gap_is_not_clear():
+    ranges = [(0, 5), (10, 15)]
+    assert _group_latex_ranges(ranges, _blocked) == [[(0, 5)], [(10, 15)]]
+
+
+def test_group_respects_max_span():
+    ranges = [(0, 5), (10, 15)]
+    assert _group_latex_ranges(ranges, _clear, max_span=10) == [
+        [(0, 5)],
+        [(10, 15)],
+    ]
+
+
+def test_group_respects_max_formulas():
+    ranges = [(0, 5), (6, 10)]
+    assert _group_latex_ranges(ranges, _clear, max_formulas=1) == [
+        [(0, 5)],
+        [(6, 10)],
+    ]

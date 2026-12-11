@@ -5,6 +5,8 @@
 
 两者都依赖 Windows + Word + MathType 插件（``MTCommand_TeXToggle``）。
 若文档已经在 Word 中打开，会直接附加到该文档进行操作，无需先关闭。
+LaTeX → MathType 时会把相邻且中间没有其他对象的公式合并为批量转换，以减少
+逐个调用 ``MTCommand_TeXToggle`` 的开销。
 """
 
 from __future__ import annotations
@@ -24,6 +26,11 @@ _DISPLAY_START = r"\["
 _DISPLAY_END = r"\]"
 _INLINE_MARK = "$"
 _LINE_BREAKS = "\r\n\x07\x0c"  # 段落标记、手动换行、单元格标记、分页符
+
+# MathType 的 Toggle TeX 对超长选区会静默不处理（实测约 32K 字符处失效），
+# 同时批量选区越长速度越慢，因此按较小跨度分批。
+_MAX_BATCH_SPAN = 5000
+_MAX_BATCH_FORMULAS = 40
 
 
 def _load_win32():
@@ -281,6 +288,101 @@ def _locate_latex_ranges(doc) -> list[tuple[int, int]]:
     )
 
 
+def _gap_is_clear(doc, start: int, end: int) -> bool:
+    """判断两个公式之间的区域能否安全纳入同一次批量转换。
+
+    ``MTCommand_TeXToggle`` 是双向的：若选区中夹着已有 MathType 公式，
+    会把它们反向转成 TeX；夹着其他内嵌对象/OMML 公式也可能产生意外结果。
+    """
+    if start >= end:
+        return True
+
+    rng = doc.Range(Start=start, End=end)
+    if any(
+        mark in rng.Text for mark in (_INLINE_MARK, _DISPLAY_START, _DISPLAY_END)
+    ):
+        return False
+    try:
+        if rng.InlineShapes.Count:
+            return False
+    except Exception:
+        return False
+    try:
+        if rng.OMaths.Count:
+            return False
+    except Exception:
+        pass
+    return True
+
+
+def _group_latex_ranges(
+    ranges: Sequence[tuple[int, int]],
+    gap_is_clear: Callable[[int, int], bool],
+    *,
+    max_span: int = _MAX_BATCH_SPAN,
+    max_formulas: int = _MAX_BATCH_FORMULAS,
+) -> list[list[tuple[int, int]]]:
+    """把相邻 LaTeX 公式分组成可安全批量转换的块。
+
+    只有公式之间没有任何内嵌对象、OMML 公式或其他 TeX 标记时才合并；
+    同时限制单次选区的字符跨度和公式数量，避免触发 MathType 的超长选区失效。
+    """
+    chunks: list[list[tuple[int, int]]] = []
+    current: list[tuple[int, int]] = []
+
+    for start, end in ranges:
+        if current:
+            chunk_start = current[0][0]
+            merge = (
+                end - chunk_start <= max_span
+                and len(current) < max_formulas
+                and gap_is_clear(current[-1][1], start)
+            )
+            if not merge:
+                chunks.append(current)
+                current = []
+
+        current.append((start, end))
+
+    if current:
+        chunks.append(current)
+    return chunks
+
+
+def _toggle_range(word, doc, start: int, end: int) -> tuple[bool, str]:
+    """转换单个公式，返回 ``(是否成功, 失败信息)``。"""
+    rng = doc.Range(Start=start, End=end)
+    latex = rng.Text
+    rng.Select()
+    before = doc.InlineShapes.Count
+    try:
+        word.Run(_TEX_TOGGLE_COMMAND)
+    except Exception as exc:
+        return False, f"转换失败: {latex[:60]}... 错误: {exc}"
+    if doc.InlineShapes.Count > before:
+        return True, ""
+    return False, f"转换未生效: {latex[:60]}..."
+
+
+def _toggle_chunk(
+    word, doc, chunk: Sequence[tuple[int, int]]
+) -> tuple[int, list[str]]:
+    """一次转换一个公式块，返回 ``(新增对象数, 警告信息)``。"""
+    start, end = chunk[0][0], chunk[-1][1]
+    text = doc.Range(Start=start, End=end).Text
+    doc.Range(Start=start, End=end).Select()
+    before = doc.InlineShapes.Count
+    try:
+        word.Run(_TEX_TOGGLE_COMMAND)
+    except Exception as exc:
+        return 0, [f"批量转换失败（{len(chunk)} 个公式）: {exc}"]
+
+    delta = doc.InlineShapes.Count - before
+    if delta <= 0:
+        return 0, [f"批量转换未生效（{len(chunk)} 个公式）: {text[:60]}..."]
+    return delta, []
+
+
 def convert_latex_to_mathtype(
     docx_path: str | Path, *, quiet: bool = False
 ) -> tuple[int, int, int]:
@@ -308,37 +410,46 @@ def convert_latex_to_mathtype(
     with _open_document(docx_path) as (word, doc):
         ranges = _locate_latex_ranges(doc)
         matched = len(ranges)
+        chunks = _group_latex_ranges(
+            ranges, lambda start, end: _gap_is_clear(doc, start, end)
+        )
 
+        converted = 0
         pbar = (
             None
             if quiet
             else tqdm(total=matched, desc="LaTeX → MathType", unit="公式")
         )
         try:
-            # 倒序处理，避免替换后位置偏移
-            for start, end in reversed(ranges):
-                rng = doc.Range(Start=start, End=end)
-                latex = rng.Text
-                rng.Select()
-                before = doc.InlineShapes.Count
-                try:
-                    word.Run(_TEX_TOGGLE_COMMAND)
-                except Exception as exc:  # 单个公式失败时继续处理其余公式
-                    fail += 1
-                    if pbar is not None:
-                        pbar.write(f"转换失败: {latex[:60]}... 错误: {exc}")
+            # 倒序批量处理，避免替换后位置偏移
+            for chunk in reversed(chunks):
+                if len(chunk) == 1:
+                    success, message = _toggle_range(word, doc, *chunk[0])
+                    if success:
+                        converted += 1
+                    elif pbar is not None:
+                        pbar.write(message)
                 else:
-                    # MathType 对非 TeX 选区会静默忽略，需检查是否真的插入了公式对象
-                    if doc.InlineShapes.Count > before:
-                        ok += 1
-                    else:
+                    delta, messages = _toggle_chunk(word, doc, chunk)
+                    converted += delta
+                    for message in messages:
+                        if pbar is not None:
+                            pbar.write(message)
+                if pbar is not None:
+                    pbar.update(len(chunk))
+
+            # 只有批量转换可能漏掉公式时才重新扫描并逐个兜底
+            if converted < matched:
+                for start, end in reversed(_locate_latex_ranges(doc)):
+                    success, message = _toggle_range(word, doc, start, end)
+                    if not success:
                         fail += 1
                         if pbar is not None:
-                            pbar.write(f"转换未生效: {latex[:60]}...")
-                finally:
-                    if pbar is not None:
-                        pbar.update(1)
-                        pbar.set_postfix(成功=ok, 失败=fail)
+                            pbar.write(message)
+
+            ok = matched - fail
+            if pbar is not None:
+                pbar.set_postfix(成功=ok, 失败=fail)
         finally:
             if pbar is not None:
                 pbar.close()
