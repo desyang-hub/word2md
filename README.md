@@ -65,7 +65,7 @@ word2md --version
 ### 命令
 
 ```powershell
-word2md 论文.docx                  # 输出 论文_final.md（与原脚本默认一致）
+word2md 论文.docx                  # 输出 论文.md（与输入文件同目录、同名）
 word2md 论文.docx -o out/论文.md   # 指定输出路径（目录不存在会自动创建）
 word2md 论文.docx --skip-mathtype  # 跳过 MathType 转换（非 Windows 或已转换过公式）
 word2md 论文.docx -d               # 转换结束后删除 tmp_ 副本
@@ -77,7 +77,7 @@ python word2md.py 论文.docx        # 兼容原脚本的调用方式
 | 参数 | 说明 |
 | --- | --- |
 | `input` | 待转换的 Word 文档路径 |
-| `-o, --output FILE` | Markdown 输出路径，默认 `<输入文件名>_final.md`；反向模式不支持 |
+| `-o, --output FILE` | Markdown 输出路径，默认把输入文件后缀改为 `.md`；反向模式不支持 |
 | `-l, --latex2mathtype` | 反向模式：把 LaTeX 文本公式原地转为 MathType 公式（修改源文件） |
 | `--skip-mathtype` | 跳过 MathType 公式转换 |
 | `-d, --delete` | 转换结束后删除 `tmp_` 中间文件（默认保留） |

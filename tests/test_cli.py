@@ -28,8 +28,8 @@ def test_cli_converts_tmp_copy(tmp_path, monkeypatch):
 
     assert calls["mathtype"] == Path("tmp_论文.docx")
     assert calls["existed"] is True
-    assert calls["convert"] == (Path("tmp_论文.docx"), Path("论文_final.md"))
-    assert (tmp_path / "论文_final.md").read_text(encoding="utf-8") == "markdown"
+    assert calls["convert"] == (Path("tmp_论文.docx"), Path("论文.md"))
+    assert (tmp_path / "论文.md").read_text(encoding="utf-8") == "markdown"
     # 默认保留临时副本
     assert (tmp_path / "tmp_论文.docx").read_bytes() == b"fake docx"
     # 原文件保持不变

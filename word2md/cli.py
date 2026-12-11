@@ -33,7 +33,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--output",
         type=Path,
         metavar="FILE",
-        help="Markdown 输出路径（默认 <输入文件名>_final.md；反向模式不支持）",
+        help="Markdown 输出路径（默认把输入文件后缀改为 .md；反向模式不支持）",
     )
     parser.add_argument(
         "-l",
@@ -99,7 +99,7 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         return _latex_to_mathtype(args, source)
 
-    target = args.output or Path(source.stem + "_final.md")
+    target = args.output or source.with_suffix(".md")
 
     # 复制为当前目录下的 tmp_ 副本再处理，避免改动原始文档
     working = Path(TMP_PREFIX + source.name)
