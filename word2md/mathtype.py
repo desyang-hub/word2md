@@ -4,10 +4,12 @@
 - ``convert_mathtype``：把 MathType 公式批量转回 TeX 文本。
 
 两者都依赖 Windows + Word + MathType 插件（``MTCommand_TeXToggle``）。
+若文档已经在 Word 中打开，会直接附加到该文档进行操作，无需先关闭。
 """
 
 from __future__ import annotations
 
+import os
 from contextlib import contextmanager
 from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
@@ -34,17 +36,152 @@ def _load_win32():
     return win32
 
 
+def _normalize_path(value) -> str:
+    """把路径统一成便于比较的形式（绝对路径 + 小写）。"""
+    try:
+        return os.path.normcase(os.path.abspath(os.fspath(value)))
+    except (OSError, TypeError):
+        return os.path.normcase(str(value))
+
+
+def _same_document(left, right) -> bool:
+    try:
+        return _normalize_path(left.FullName) == _normalize_path(right.FullName)
+    except Exception:
+        return False
+
+
+def _get_open_document(win32, path: str | Path):
+    """从 Running Object Table 查找已在 Word 中打开的文档。
+
+    已打开的文档会注册在 ROT 中，直接取回该 Document 对象即可操作，
+    不必再从磁盘打开，因此不会受 ``~$`` 锁文件或只读共享的影响。
+    """
+    try:
+        import pythoncom
+    except ImportError:
+        return None
+
+    target = _normalize_path(path)
+    try:
+        context = pythoncom.CreateBindCtx(0)
+        rot = pythoncom.GetRunningObjectTable()
+        enum = rot.EnumRunning()
+    except Exception:
+        return None
+
+    while True:
+        try:
+            batch = enum.Next(1)
+        except Exception:
+            return None
+        if not batch:
+            return None
+        for moniker in batch:
+            try:
+                display_name = moniker.GetDisplayName(context, None)
+            except Exception:
+                continue
+            if not display_name or _normalize_path(display_name) != target:
+                continue
+            try:
+                unknown = rot.GetObject(moniker)
+                dispatch = unknown.QueryInterface(pythoncom.IID_IDispatch)
+                return win32.Dispatch(dispatch)
+            except Exception:
+                continue
+
+
+def _snapshot_word_state(word, doc) -> dict:
+    """记录用户 Word 的界面状态，并在转换期间临时关闭屏幕刷新和提示框。"""
+    state = {
+        "active_document": None,
+        "selection_start": None,
+        "selection_end": None,
+        "screen_updating": None,
+        "display_alerts": None,
+    }
+    try:
+        state["active_document"] = word.ActiveDocument
+        state["selection_start"] = word.Selection.Start
+        state["selection_end"] = word.Selection.End
+    except Exception:
+        pass
+    try:
+        state["screen_updating"] = word.ScreenUpdating
+        word.ScreenUpdating = False
+    except Exception:
+        pass
+    try:
+        state["display_alerts"] = word.DisplayAlerts
+        word.DisplayAlerts = 0
+    except Exception:
+        pass
+    return state
+
+
+def _restore_word_state(word, doc, state: dict) -> None:
+    """恢复用户 Word 的选区、当前文档和界面状态。"""
+    active = state.get("active_document")
+    try:
+        if active is not None and not _same_document(active, doc):
+            active.Activate()
+        target = active if active is not None else doc
+        if state.get("selection_start") is not None:
+            target.Range(
+                Start=state["selection_start"], End=state["selection_end"]
+            ).Select()
+    except Exception:
+        pass
+    try:
+        if state.get("screen_updating") is not None:
+            word.ScreenUpdating = state["screen_updating"]
+    except Exception:
+        pass
+    try:
+        if state.get("display_alerts") is not None:
+            word.DisplayAlerts = state["display_alerts"]
+    except Exception:
+        pass
+
+
 @contextmanager
 def _open_document(docx_path: str | Path) -> Iterator[tuple]:
-    """用独立 Word 实例打开文档，结束后保存、关闭并退出 Word。"""
+    """打开文档并返回 ``(word, doc)``。
+
+    若文档已经在 Word 中打开，则直接从 Running Object Table 附加到该文档，
+    转换后只保存、不关闭，也不会退出用户正在使用的 Word；否则使用独立的
+    隐藏 Word 实例打开，结束后关闭文档并退出该实例。
+    """
     win32 = _load_win32()
+    path = Path(docx_path).resolve()
+
+    doc = _get_open_document(win32, path)
+    if doc is not None:
+        if doc.ReadOnly:
+            raise PermissionError(
+                f"文档以只读方式打开，无法保存修改: {doc.FullName}"
+            )
+        word = doc.Application
+        state = _snapshot_word_state(word, doc)
+        try:
+            yield word, doc
+            doc.Save()
+        finally:
+            _restore_word_state(word, doc, state)
+        return
+
     word = win32.DispatchEx("Word.Application")
     word.Visible = False
     word.ScreenUpdating = False
     word.DisplayAlerts = 0
     doc = None
     try:
-        doc = word.Documents.Open(str(Path(docx_path).resolve()))
+        doc = word.Documents.Open(str(path))
+        if doc.ReadOnly:
+            raise PermissionError(
+                f"文档以只读方式打开，无法保存修改: {doc.FullName}"
+            )
         yield word, doc
         doc.Save()
     finally:
@@ -148,6 +285,9 @@ def convert_latex_to_mathtype(
     docx_path: str | Path, *, quiet: bool = False
 ) -> tuple[int, int, int]:
     """把文档中的 LaTeX 文本公式批量转换为 MathType 公式，并就地保存。
+
+    文档已在 Word 中打开时直接附加到该文档（不关闭、不退出 Word）；
+    否则使用独立的隐藏 Word 实例打开处理后关闭。
 
     Args:
         docx_path: 待处理的 Word 文档路径。

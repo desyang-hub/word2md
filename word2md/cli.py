@@ -39,7 +39,10 @@ def build_parser() -> argparse.ArgumentParser:
         "-l",
         "--latex2mathtype",
         action="store_true",
-        help="反向模式：把文档中的 LaTeX 文本公式（\\[...\\]、$...$）原地转换为 MathType 公式",
+        help=(
+            "反向模式：把文档中的 LaTeX 文本公式（\\[...\\]、$...$）原地转换为 MathType 公式；"
+            "文档可在 Word 中保持打开"
+        ),
     )
     parser.add_argument(
         "--skip-mathtype",

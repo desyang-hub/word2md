@@ -5,7 +5,7 @@
 ## 功能
 
 - 使用 Word 自动化（`pywin32`）批量把 MathType OLE 公式转换为 TeX 文本，替代原 VBA 宏；
-- 反向模式 `--latex2mathtype`：把文档中的 `\[ ... \]`、`$ ... $` LaTeX 文本公式批量转换为 MathType 公式，直接原地修改源文件；
+- 反向模式 `--latex2mathtype`：把文档中的 `\[ ... \]`、`$ ... $` LaTeX 文本公式批量转换为 MathType 公式，直接原地修改源文件；文档已在 Word 中打开时可直接附加转换，无需关闭；
 - Markdown 转换时先把输入文档复制为当前目录下的 `tmp_<文件名>` 副本再处理，不修改原始文档；默认保留副本，加 `-d/--delete` 时在结束后删除；
 - 基于 [MarkItDown](https://github.com/microsoft/markitdown) 完成 `.docx` → Markdown 转换；
 - 公式规范化：
@@ -93,6 +93,8 @@ word2md 论文.docx -l                        # 原地修改 论文.docx
 ```
 
 反向模式直接处理源文件，不生成 `tmp_` 副本或 `_mathtype.docx` 输出，因此不支持 `-o/--output`。由于是原地修改，首次使用前建议自行备份原文件。配合正向转换输出的 `\[ ... \]`，可以在 Markdown 与 Word/MathType 之间往返。
+
+文档正在 Word 中打开时也可以直接执行：程序会通过 Running Object Table 找到已打开的文档并直接附加，不会重新从磁盘打开，因此不受 `~$` 锁文件影响，也不会关闭文档或退出 Word。转换完成后会保存文档（连同你尚未保存的其他编辑），并恢复原来的光标位置；如果文档以只读方式打开，则会给出错误提示。
 
 ### Python API
 
